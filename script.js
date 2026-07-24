@@ -168,12 +168,14 @@ async function fetchAQI(lat, lon) {
 }
 
 async function reverseGeocode(lat, lon) {
-  const res = await fetch(`https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lon}&format=json`);
+  const res = await fetch(`https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lon}&format=json`, {
+    headers: { "Accept-Language": "en", "User-Agent": "WeatherProApp/1.0" }
+  });
   if (!res.ok) throw new Error("Geocode failed");
   const d = await res.json();
   return {
     city: d.address.city || d.address.town || d.address.village || d.address.county || "Unknown",
-    country: d.address.country || ""
+    country: d.address.country_code?.toUpperCase() || d.address.country || ""
   };
 }
 
@@ -188,7 +190,7 @@ function renderCurrent(data, city, country) {
   document.getElementById("wind").textContent = `${(c.wind_speed_10m / 3.6).toFixed(1)} m/s`;
   document.getElementById("visibility").textContent = `${(c.visibility / 1000).toFixed(1)} km`;
   document.getElementById("pressure").textContent = `${Math.round(c.surface_pressure)} hPa`;
-  document.getElementById("weatherIcon").src = `https://openweathermap.org/img/wn/${iconMap[cond] || "03d"}@2x.png`;
+  document.getElementById("animIcon").innerHTML = `<img src="https://openweathermap.org/img/wn/${iconMap[cond] || "03d"}@2x.png" alt="${cond}" style="width:80px;height:80px"/>`;
   if (data.daily) {
     document.getElementById("sunrise").textContent = new Date(data.daily.sunrise[0]).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"});
     document.getElementById("sunset").textContent = new Date(data.daily.sunset[0]).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"});
@@ -463,25 +465,40 @@ async function loadWeather(lat, lon, city, country) {
     renderAQI(lat, lon);
     renderFavorites();
     if (map) map.setView([lat, lon], 6);
-  } catch {
+  } catch (e) {
     loader.classList.add("hidden");
-    document.getElementById("errorMsg").classList.remove("hidden");
+    const errorMsg = document.getElementById("errorMsg");
+    errorMsg.textContent = "Failed to load weather data. Please try again.";
+    errorMsg.classList.remove("hidden");
   }
 }
 
 // City search
 async function getWeather() {
   const city = document.getElementById("cityInput").value.trim();
-  document.getElementById("errorMsg").classList.add("hidden");
+  const errorMsg = document.getElementById("errorMsg");
+  errorMsg.classList.add("hidden");
   document.getElementById("geoError").classList.add("hidden");
   if (!city) return;
+  const loader = document.getElementById("loader");
+  loader.classList.remove("hidden");
   try {
-    const res = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1`);
+    const res = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=en&format=json`);
+    if (!res.ok) throw new Error("network");
     const d = await res.json();
-    if (!d.results?.length) throw new Error("Not found");
+    if (!d.results?.length) {
+      loader.classList.add("hidden");
+      errorMsg.textContent = `No results found for "${city}". Try a different spelling.`;
+      errorMsg.classList.remove("hidden");
+      return;
+    }
     const { latitude, longitude, name, country } = d.results[0];
     await loadWeather(latitude, longitude, name, country);
-  } catch { document.getElementById("errorMsg").classList.remove("hidden"); }
+  } catch (e) {
+    loader.classList.add("hidden");
+    errorMsg.textContent = e.message === "network" ? "Network error. Check your connection." : `City not found. Please try again.`;
+    errorMsg.classList.remove("hidden");
+  }
 }
 
 // Geolocation
@@ -506,11 +523,14 @@ function detectLocation() {
         geoError.classList.remove("hidden");
       }
     },
-    () => {
+    (err) => {
       loader.classList.add("hidden");
-      geoError.textContent = "Location access denied. Search manually.";
+      geoError.textContent = err.code === 1
+        ? "Location access denied. Search manually."
+        : "Unable to determine your location. Search manually.";
       geoError.classList.remove("hidden");
-    }
+    },
+    { timeout: 10000, maximumAge: 60000 }
   );
 }
 
